@@ -1,7 +1,7 @@
 """Integration test: compare circt_extractverilog vs extractverilog on shared fixtures.
 
-Skipped automatically when CIRCT Python bindings or circt-translate are not installed.
-Run after building CIRCT (see design/circt-ev/build.md):
+Skipped automatically when CIRCT Python bindings or circt-verilog are not installed.
+Run after building CIRCT (see the module docstring in circt_extractverilog.py):
     uv run pytest tests/test_circt_extractor.py -v
 """
 
@@ -10,14 +10,15 @@ from pathlib import Path
 
 import pytest
 
-circt = pytest.importorskip("circt", reason="CIRCT Python bindings not installed")
-mlir = pytest.importorskip("mlir", reason="MLIR Python bindings not installed")
-
 from werilog.editor.circt_extractverilog import (
     _CIRCT_BUILD_BIN,
+    _CIRCT_PYTHON,
     extract_verilog_circt,
 )
 from werilog.editor.extractverilog import extract_verilog
+
+if not _CIRCT_PYTHON:
+    pytest.skip("CIRCT Python bindings not installed", allow_module_level=True)
 
 FIXTURE_DIR = (
     Path(__file__).parent.parent / "agent_output" / "data-structure-to-verilog" / "basic"
@@ -25,17 +26,17 @@ FIXTURE_DIR = (
 FIXTURE_B01 = FIXTURE_DIR / "example-b01.v"
 
 
-def _circt_translate_available() -> bool:
+def _circt_verilog_available() -> bool:
     return bool(
-        shutil.which("circt-translate")
-        or ((_CIRCT_BUILD_BIN / "circt-translate").exists())
+        shutil.which("circt-verilog")
+        or ((_CIRCT_BUILD_BIN / "circt-verilog").exists())
     )
 
 
 @pytest.fixture(autouse=True)
-def require_circt_translate():
-    if not _circt_translate_available():
-        pytest.skip("circt-translate not in PATH or external/circt/build/bin/")
+def require_circt_verilog():
+    if not _circt_verilog_available():
+        pytest.skip("circt-verilog not in PATH or external/circt/build/bin/")
 
 
 # ---------------------------------------------------------------------------
