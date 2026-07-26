@@ -25,3 +25,7 @@ wire:
 inference:
   backend: "huggingface"
   model: "Qwen/Qwen2.5-Coder-32B-Instruct"
+
+# parser.backend: "regex" (extractverilog.py) or "circt" (circt_extractverilog.py)
+parser:
+  backend: "circt"

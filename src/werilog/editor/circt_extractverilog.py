@@ -3,13 +3,16 @@
 Produces the same list[dict] schema as extractverilog.py / VerilogModule.to_dict(),
 but parses through CIRCT's MLIR hw/comb dialects instead of regex.
 
-Prerequisites (see design/circt-ev/build.md):
+Prerequisites:
   cd external/circt
   git submodule update --init --recursive
   mkdir build && cd build
-  cmake -G Ninja .. -DCMAKE_BUILD_TYPE=Release -DCIRCT_BINDINGS_PYTHON_ENABLED=ON \\
-        -DLLVM_ENABLE_PROJECTS="mlir" -DLLVM_TARGETS_TO_BUILD="host"
-  ninja circt-translate circt-python-bindings
+  cmake -G Ninja ../llvm/llvm -DCMAKE_BUILD_TYPE=Release \\
+        -DLLVM_ENABLE_PROJECTS="mlir" -DLLVM_EXTERNAL_PROJECTS=circt \\
+        -DLLVM_EXTERNAL_CIRCT_SOURCE_DIR=.. -DLLVM_TARGETS_TO_BUILD="host" \\
+        -DCIRCT_BINDINGS_PYTHON_ENABLED=ON -DMLIR_ENABLE_BINDINGS_PYTHON=ON \\
+        -DCIRCT_SLANG_FRONTEND_ENABLED=ON
+  ninja circt-verilog CIRCTPythonModules
 """
 
 import json
@@ -20,36 +23,45 @@ import tempfile
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
+# Build-path helpers
+# ---------------------------------------------------------------------------
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_CIRCT_BUILD_BIN = _REPO_ROOT / "external" / "circt" / "build" / "bin"
+_CIRCT_PYTHON_PACKAGES = (
+    _REPO_ROOT
+    / "external"
+    / "circt"
+    / "build"
+    / "tools"
+    / "circt"
+    / "python_packages"
+    / "circt_core"
+)
+
+_BUILD_HINT = (
+    "\nCIRCT not found. See the build instructions in this module's docstring\n"
+    "(cmake needs -DCIRCT_SLANG_FRONTEND_ENABLED=ON and `ninja circt-verilog`),\n"
+    "then add external/circt/build/tools/circt/python_packages/circt_core\n"
+    "to PYTHONPATH.\n"
+)
+
+# ---------------------------------------------------------------------------
 # Optional CIRCT Python binding imports
 # ---------------------------------------------------------------------------
+# Fall back to the locally-built bindings if `circt` isn't already importable
+# (i.e. PYTHONPATH wasn't set) — avoids requiring manual env setup.
+if _CIRCT_PYTHON_PACKAGES.is_dir() and str(_CIRCT_PYTHON_PACKAGES) not in sys.path:
+    sys.path.insert(0, str(_CIRCT_PYTHON_PACKAGES))
+
 try:
-    import mlir.ir as ir
-    from mlir.passmanager import PassManager
     import circt
+    import circt.ir as ir
+    from circt.passmanager import PassManager
     from circt.dialects import hw, comb
 
     _CIRCT_PYTHON = True
 except ImportError:
     _CIRCT_PYTHON = False
-
-
-# ---------------------------------------------------------------------------
-# Build-path helpers
-# ---------------------------------------------------------------------------
-_REPO_ROOT = Path(__file__).resolve().parents[4]
-_CIRCT_BUILD_BIN = _REPO_ROOT / "external" / "circt" / "build" / "bin"
-
-_BUILD_HINT = (
-    "\nCIRCT not found. Build it from source:\n"
-    "  cd external/circt\n"
-    "  git submodule update --init --recursive\n"
-    "  mkdir build && cd build\n"
-    "  cmake -G Ninja .. -DCMAKE_BUILD_TYPE=Release \\\n"
-    "        -DCIRCT_BINDINGS_PYTHON_ENABLED=ON \\\n"
-    "        -DLLVM_ENABLE_PROJECTS='mlir' -DLLVM_TARGETS_TO_BUILD='host'\n"
-    "  ninja circt-translate\n"
-    "Then add external/circt/build/lib/python*/site-packages to PYTHONPATH.\n"
-)
 
 
 def _find_tool(name: str) -> str | None:
@@ -61,19 +73,19 @@ def _find_tool(name: str) -> str | None:
 
 
 def _verilog_to_mlir_text(verilog_path: str) -> str:
-    """Run circt-translate --import-verilog and return the MLIR text."""
-    tool = _find_tool("circt-translate")
+    """Run circt-verilog and return the MLIR text."""
+    tool = _find_tool("circt-verilog")
     if not tool:
         raise RuntimeError(_BUILD_HINT)
 
     result = subprocess.run(
-        [tool, "--import-verilog", verilog_path],
+        [tool, verilog_path],
         capture_output=True,
         text=True,
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"circt-translate failed (exit {result.returncode}):\n{result.stderr}"
+            f"circt-verilog failed (exit {result.returncode}):\n{result.stderr}"
         )
     return result.stdout
 
@@ -250,13 +262,11 @@ def extract_verilog_circt(verilog_text: str) -> list[dict]:
     """Parse Verilog via CIRCT and return a list[dict] matching VerilogModule.to_dict().
 
     Requires:
-      - circt-translate in PATH or external/circt/build/bin/
-      - CIRCT Python bindings on sys.path (mlir + circt packages)
+      - circt-verilog in PATH or external/circt/build/bin/
+      - CIRCT Python bindings (circt_core) on sys.path
     """
     if not _CIRCT_PYTHON:
-        raise ImportError(
-            "CIRCT Python bindings (mlir, circt packages) not found." + _BUILD_HINT
-        )
+        raise ImportError("CIRCT Python bindings (circt package) not found." + _BUILD_HINT)
 
     with tempfile.NamedTemporaryFile(suffix=".v", mode="w", delete=False) as fh:
         fh.write(verilog_text)

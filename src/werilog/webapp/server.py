@@ -8,8 +8,9 @@ import tempfile
 import shutil
 
 from werilog.editor import extractverilog
+from werilog.editor import circt_extractverilog
 from werilog.editor import draw_strategy
-from werilog.agent.core import VerilogAgent
+from werilog.agent.core import VerilogAgent, load_config_yaml
 from werilog.editor.error_detector import VerilogSyntaxErrorDetector
 from werilog.agent.diagram_analyzer import DiagramAnalyzer
 from werilog.agent.data_structure_to_verilog import ds_string_to_verilog
@@ -38,10 +39,24 @@ class SuggestRequest(BaseModel):
 agent = VerilogAgent()
 error_detector = VerilogSyntaxErrorDetector()
 
+_PARSER_BACKEND = load_config_yaml().get("parser", {}).get("backend", "regex").lower()
+if _PARSER_BACKEND == "circt" and not circt_extractverilog._CIRCT_PYTHON:
+    print(
+        "config.yaml sets parser.backend=circt but CIRCT Python bindings are not "
+        "installed; falling back to the regex parser. See circt_extractverilog.py for build instructions."
+    )
+    _PARSER_BACKEND = "regex"
+
 def clean_sig_name(name):
     if not name:
         return ""
     return name.split('.')[-1]
+
+def extract_modules(code: str) -> list:
+    """Extract module dicts using the configured parser backend."""
+    if _PARSER_BACKEND == "circt":
+        return circt_extractverilog.extract_verilog_circt(code)
+    return [m.to_dict() for m in extractverilog.extract_verilog(code)]
 
 @app.post("/api/import_png")
 async def import_png(file: UploadFile = File(...)):
@@ -79,9 +94,7 @@ def parse_verilog(req: ParseRequest):
     modules_list = []
     if "module" in code and "endmodule" in code:
         try:
-            extracted = extractverilog.extract_verilog(code)
-            if extracted:
-                modules_list = [m.to_dict() for m in extracted]
+            modules_list = extract_modules(code)
         except Exception as e:
             print(f"Error parsing AST: {e}")
             traceback.print_exc()
