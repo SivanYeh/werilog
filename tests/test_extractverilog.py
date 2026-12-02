@@ -82,3 +82,38 @@ endmodule
     els = [(e.op_type, e.inputs, e.output) for e in mod.get_elements()]
     assert els == [("always", ["a", "b"], "x"), ("always", ["a", "b"], "y")]
     assert mod.to_verilog().count("always @(*)") == 1
+
+
+# ---------------------------------------------------------------------------
+# Round trip: the Tk editor regenerates its starting code with to_verilog()
+# ---------------------------------------------------------------------------
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+INIT_V = Path(__file__).parent.parent / "src" / "werilog" / "editor" / "init.v"
+
+
+def _round_trip(code):
+    return "\n\n".join(m.to_verilog() for m in extract_verilog(code))
+
+
+def test_round_trip_keeps_wire_declarations_and_infix_and():
+    code = _round_trip(INIT_V.read_text())
+    assert "wire intermediate_connection;" in code
+    assert "wire c2;" in code
+    assert "assign result = data_in & data_in2;" in code
+    assert "&(" not in code
+
+
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="iverilog not installed")
+def test_round_trip_of_init_v_compiles(tmp_path):
+    out = tmp_path / "init_roundtrip.v"
+    out.write_text(_round_trip(INIT_V.read_text()))
+    result = subprocess.run(["iverilog", "-t", "null", "-o", os.devnull, str(out)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

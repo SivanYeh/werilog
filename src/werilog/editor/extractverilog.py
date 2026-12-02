@@ -82,6 +82,9 @@ class Element(Component):
             return f"assign {self.output} = {self.inputs[0]} ? {self.inputs[1]} : {self.inputs[2]};"
         elif self.op_type == "xor":
             return f"assign {self.output} = {' ^ '.join(self.inputs)};"
+        elif self.op_type in ("&", "|"):
+            # `&(a, b)` isn't valid Verilog; write the infix form `a & b`
+            return f"assign {self.output} = {f' {self.op_type} '.join(self.inputs)};"
         elif self.op_type == "logic_expr":
             return f"assign {self.output} = {self.inputs[0]};"
         elif self.op_type == "~" or self.op_type == "not":
@@ -193,6 +196,11 @@ class VerilogModule(Component):
         ports_decl = ",\n    ".join(ports_str)
         
         code = f"module {self.name} (\n    {ports_decl}\n);\n"
+
+        # Internal wires (e.g. between instances) must be declared, or the code
+        # no longer compiles once it's regenerated from the diagram
+        if self.declared_wires:
+            code += "\n" + "\n".join(f"    wire {w};" for w in self.declared_wires) + "\n"
         
         body_elements = [el.to_verilog() for el in elements if el.to_verilog()]
         if body_elements:

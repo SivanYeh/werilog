@@ -104,11 +104,16 @@ class CanvasPort(CanvasComponent):
                            fill=color, outline="white", tags=(f"port_{module_name}_{self.name}", f"port_{self.name}"))
         # Label inside the block: inputs on the left edge, outputs on the right edge
         label = f"{self.name}[{self.vector}]" if self.vector else self.name
+        # Top-level module: wires leave the port *into* the block, so put the label
+        # above the dot. Instance (nested block): wires arrive from outside, so the
+        # label can sit level with the dot.
+        is_instance_port = self.parent is not None and self.parent.parent is not None
+        label_y = self.abs_y if is_instance_port else self.abs_y - r - 4
         if self.direction == "input":
-            canvas.create_text(self.abs_x + r + 4, self.abs_y - r - 4, text=label, anchor="w",
+            canvas.create_text(self.abs_x + r + 4, label_y, text=label, anchor="w",
                                fill="#cccccc", font=("Segoe UI", 9), tags=("port_label",))
         else:
-            canvas.create_text(self.abs_x - r - 4, self.abs_y - r - 4, text=label, anchor="e",
+            canvas.create_text(self.abs_x - r - 4, label_y, text=label, anchor="e",
                                fill="#cccccc", font=("Segoe UI", 9), tags=("port_label",))
 
 # Visual representation of a logical element/gate (e.g., AND, NOT).
@@ -360,10 +365,7 @@ class CanvasModule(CanvasComponent):
         num_inputs = len(inputs)
         for i, p in enumerate(inputs):
             rel_x = -self.width / 2
-            if num_inputs == 1:
-                rel_y = 0
-            else:
-                rel_y = -self.height / 3 + i * (2 * self.height / 3) / (num_inputs - 1)
+            rel_y = port_offset(i, num_inputs, self.height)
             port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
 
@@ -371,10 +373,7 @@ class CanvasModule(CanvasComponent):
         num_outputs = len(outputs)
         for j, p in enumerate(outputs):
             rel_x = self.width / 2
-            if num_outputs == 1:
-                rel_y = 0
-            else:
-                rel_y = -self.height / 3 + j * (2 * self.height / 3) / (num_outputs - 1)
+            rel_y = port_offset(j, num_outputs, self.height)
             port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
 
@@ -617,6 +616,18 @@ class CanvasModule(CanvasComponent):
                 if type(c) is kind:
                     # CanvasModule draws itself recursively
                     c.draw(canvas, self.name)
+
+def port_offset(index, count, height):
+    """Vertical offset of a port on a block edge, relative to the block center.
+
+    Ports start below the block's title (drawn 15px from the top) so their
+    labels don't overlap it.
+    """
+    if count <= 1:
+        return 0
+    top = -height / 2 + 45     # below the title
+    bottom = height / 2 - 20   # above the resize handle
+    return top + index * (bottom - top) / (count - 1)
 
 # Main GUI Editor application orchestrating bidirectional text/diagram synchronization.
 class HDLEditorApp(tk.Tk):
@@ -974,7 +985,10 @@ class HDLEditorApp(tk.Tk):
                             wire_name = target_port
                         else:
                             wire_name = f"wire_{start_port.replace('.', '_')}"
-                            
+                            # A new net between two instances needs a `wire` declaration
+                            if wire_name not in logical_mod.declared_wires:
+                                logical_mod.declared_wires.append(wire_name)
+
                         if start_is_inst:
                             i_name, p_name = start_port.split(".", 1)
                             for inst in logical_mod.get_instances():
