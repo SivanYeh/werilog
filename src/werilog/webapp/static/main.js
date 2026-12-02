@@ -524,7 +524,7 @@ function drawRoutedPath(graphics, path, jumps, offsetX = 0, offsetY = 0) {
     }
 }
 
-function createInteractivePort(x, y, name, direction, modName) {
+function createInteractivePort(x, y, name, direction, modName, vector = null) {
     const container = new PIXI.Container();
     container.x = x;
     container.y = y;
@@ -536,7 +536,8 @@ function createInteractivePort(x, y, name, direction, modName) {
     g.drawCircle(0, 0, 6);
     g.endFill();
     
-    const text = new PIXI.Text(name, {fontFamily: "system-ui", fontSize: 12, fill: 0xcccccc});
+    const label = vector ? `${name}[${vector}]` : name;
+    const text = new PIXI.Text(label, {fontFamily: "system-ui", fontSize: 12, fill: 0xcccccc});
     text.anchor.set(direction === "input" ? 1 : 0, 0.5);
     text.x = direction === "input" ? -12 : 12;
     text.y = 0;
@@ -600,6 +601,15 @@ function createInteractivePort(x, y, name, direction, modName) {
     return container;
 }
 
+// Replace the whole editor text as one undoable edit. editor.setValue() would
+// clear Monaco's undo history, so Ctrl/Cmd+Z couldn't undo diagram edits.
+function replaceEditorText(text) {
+    const model = editor.getModel();
+    editor.pushUndoStop();
+    editor.executeEdits("werilog", [{ range: model.getFullModelRange(), text: text }]);
+    editor.pushUndoStop();
+}
+
 function addWireToCode(src, dst, modName) {
     logToUI(`[Wiring] Connected ${src} -> ${dst} in ${modName}`);
     if (editor) {
@@ -621,7 +631,7 @@ function addWireToCode(src, dst, modName) {
         
         if (targetLine !== -1) {
             lines.splice(targetLine, 0, `    assign ${dst} = ${src};`);
-            editor.setValue(lines.join("\n"));
+            replaceEditorText(lines.join("\n"));
         } else {
             logToUI(`[Error] Could not find endmodule for ${modName}`);
         }
@@ -680,7 +690,7 @@ function renderLayout(layoutData) {
         };
         
         module.ports.forEach(p => {
-            const portMc = createInteractivePort(p.x - module.box.x, p.y - module.box.y, p.name, p.direction, module.name);
+            const portMc = createInteractivePort(p.x - module.box.x, p.y - module.box.y, p.name, p.direction, module.name, p.vector);
             if (p.direction === "output") outPorts.push(portMc);
             modContainer.addChild(portMc);
         });
@@ -940,7 +950,7 @@ function setupMonaco() {
             const file = e.target.files[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = (ev) => editor.setValue(ev.target.result);
+            reader.onload = (ev) => replaceEditorText(ev.target.result);
             reader.readAsText(file);
         });
 
@@ -959,7 +969,7 @@ function setupMonaco() {
                 });
                 const data = await response.json();
                 if (data.verilog_code) {
-                    editor.setValue(data.verilog_code);
+                    replaceEditorText(data.verilog_code);
                     logToUI("[System] PNG imported successfully.");
                 } else if (data.error) {
                     logToUI(`[Error] Failed to import PNG: ${data.error}`);
@@ -973,7 +983,7 @@ function setupMonaco() {
         fetch('verilog/init.v')
             .then(res => res.text())
             .then(text => {
-                editor.setValue(text);
+                editor.setValue(text);  // starting point: not an undo step
             }).catch(e => console.error(e));
     });
 }

@@ -88,6 +88,7 @@ def parse_verilog(req: ParseRequest):
 
     # 3. Compute Layout & Routing
     layout_data = []
+    next_x = 200
     
     for i, module in enumerate(modules_list):
         ports = module.get("ports", [])
@@ -106,14 +107,36 @@ def parse_verilog(req: ParseRequest):
         
         mod_name = module.get("name", "Unknown")
         
+        el_coords = {}
+        rendered_elements = []
+        non_assign_elements = [el for el in elements if el.get("op") != "assign"]
+        
+        # Instances
+        instances = module.get("instances", [])
+        rendered_instances = []
+        
+        num_internals = len(non_assign_elements) + len(instances)
+        
+        # Lay elements and instances out left to right, and grow the module so
+        # they fit inside it with room for the port labels (like the Tk editor).
+        # TODO(#27): share one layout engine between the Tk editor and the webapp.
+        EL_W, INST_W, GAP, MARGIN = 60, 120, 60, 80
+        inst_heights = [max(70, 20 + 20 * max(1, len(inst.get("ports", []) or inst.get("connections", {})))) for inst in instances]
+        item_widths = [EL_W] * len(non_assign_elements) + [INST_W] * len(instances)
+        needed_w = sum(item_widths) + GAP * max(0, len(item_widths) - 1) + 2 * MARGIN
+        needed_h = max(inst_heights, default=0) + 100
         if mod_name in req.positions:
-            mod_x = req.positions[mod_name].get("x", 200 + i * 350)
+            mod_x = req.positions[mod_name].get("x", next_x)
             mod_y = req.positions[mod_name].get("y", 100 + i * 50)
             mod_w = req.positions[mod_name].get("w", mod_w)
             mod_h = req.positions[mod_name].get("h", mod_h)
         else:
-            mod_x = 200 + i * 350
+            mod_x = next_x
             mod_y = 100 + (i % 3) * 50
+        # Never smaller than its contents, even after the user resized it
+        mod_w = max(mod_w, needed_w)
+        mod_h = max(mod_h, needed_h)
+        next_x = mod_x + mod_w + 100  # leave a gap after wider modules
         
 
         
@@ -126,7 +149,7 @@ def parse_verilog(req: ParseRequest):
             py = mod_y + mod_h / 2 if num_inputs == 1 else mod_y + 40 + i * (mod_h - 80) / (num_inputs - 1)
             p_name = clean_sig_name(port["name"])
             port_coords[p_name] = (px, py)
-            rendered_ports.append({"name": p_name, "direction": "input", "x": px, "y": py})
+            rendered_ports.append({"name": p_name, "direction": "input", "vector": port.get("vector"), "x": px, "y": py})
             
         # Output Ports
         for j, port in enumerate(outputs):
@@ -134,24 +157,18 @@ def parse_verilog(req: ParseRequest):
             py = mod_y + mod_h / 2 if num_outputs == 1 else mod_y + 40 + j * (mod_h - 80) / (num_outputs - 1)
             p_name = clean_sig_name(port["name"])
             port_coords[p_name] = (px, py)
-            rendered_ports.append({"name": p_name, "direction": "output", "x": px, "y": py})
+            rendered_ports.append({"name": p_name, "direction": "output", "vector": port.get("vector"), "x": px, "y": py})
             
         # Elements
-        el_coords = {}
-        rendered_elements = []
-        non_assign_elements = [el for el in elements if el.get("op") != "assign"]
-        
-        # Instances
-        instances = module.get("instances", [])
-        rendered_instances = []
-        
-        num_internals = len(non_assign_elements) + len(instances)
-        
-        # We divide the horizontal space for elements and instances
-        # Elements are small, instances are larger.
+        item_x = []  # left edge of each item
+        cursor = mod_x + (mod_w - (sum(item_widths) + GAP * max(0, len(item_widths) - 1))) / 2
+        for w_item in item_widths:
+            item_x.append(cursor)
+            cursor += w_item + GAP
+
         for k, el in enumerate(non_assign_elements):
-            ex = mod_x + mod_w / 3
-            ey = mod_y + mod_h / 2 if num_internals == 1 else mod_y + 40 + k * (mod_h - 80) / (num_internals - 1)
+            ex = item_x[k] + EL_W / 2
+            ey = mod_y + mod_h / 2
             el_out = clean_sig_name(el.get("out"))
             el_coords[el_out] = (ex, ey)
             rendered_elements.append({"op": el.get("op"), "out": el_out, "x": ex, "y": ey})
@@ -161,13 +178,11 @@ def parse_verilog(req: ParseRequest):
             inst_type = inst.get("module_type")
             idx = len(non_assign_elements) + j
             
-            # Position
-            ix = mod_x + (mod_w * 2 / 3)
-            iy = mod_y + mod_h / 2 if num_internals == 1 else mod_y + 40 + idx * (mod_h - 80) / (num_internals - 1)
-            
-            # Sizes
-            iw = 120
-            ih = 70
+            # Position (top-left corner) and size
+            iw = INST_W
+            ih = inst_heights[j]
+            ix = item_x[idx]
+            iy = mod_y + (mod_h - ih) / 2
             
             # Custom position if exists
             inst_key = f"{mod_name}.{inst_name}"
@@ -254,7 +269,9 @@ def parse_verilog(req: ParseRequest):
                         in_sig = clean_sig_name(el.get("in")[0])
                         return resolve_source_coord(in_sig)
                     else:
-                        return el_coords.get(el_out_name)
+                        # Wires leave an element from its right edge (box is 60 wide), like the Tk editor
+                        ex, ey = el_coords[el_out_name]
+                        return (ex + 30, ey)
                         
             # Check instances input signals as well if they act as passthrough?
             for inst in rendered_instances:
@@ -270,10 +287,12 @@ def parse_verilog(req: ParseRequest):
         for el in non_assign_elements:
             el_out = clean_sig_name(el.get("out"))
             ex, ey = el_coords[el_out]
-            for in_sig in el.get("in", []):
+            el_inputs = el.get("in", [])
+            for idx, in_sig in enumerate(el_inputs):
                 start_pt = resolve_source_coord(in_sig)
                 if start_pt:
-                    res = router.route(start_pt, (ex - 30, ey), drawn_paths)
+                    pin_y = ey + draw_strategy.input_pin_offset(idx, len(el_inputs))
+                    res = router.route(start_pt, (ex - 30, pin_y), drawn_paths)
                     drawn_paths.append(res["path"])
                     routed_wires.append(res)
                     

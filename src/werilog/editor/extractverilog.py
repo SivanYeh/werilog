@@ -82,12 +82,27 @@ class Element(Component):
             return f"assign {self.output} = {self.inputs[0]} ? {self.inputs[1]} : {self.inputs[2]};"
         elif self.op_type == "xor":
             return f"assign {self.output} = {' ^ '.join(self.inputs)};"
+        elif self.op_type in ("&", "|"):
+            # `&(a, b)` isn't valid Verilog; write the infix form `a & b`
+            return f"assign {self.output} = {f' {self.op_type} '.join(self.inputs)};"
         elif self.op_type == "logic_expr":
             return f"assign {self.output} = {self.inputs[0]};"
         elif self.op_type == "~" or self.op_type == "not":
             return f"assign {self.output} = ~{self.inputs[0]};"
         else:
             return f"assign {self.output} = {self.op_type}({', '.join(self.inputs)});"
+
+# Represents an `always` block as one opaque element per reg it assigns.
+# The regex parser doesn't break it down into registers/adders/muxes (that is
+# the Netlist IR work in #25); it only records which signals go in and out.
+class AlwaysBlock(Element):
+    def __init__(self, inputs, output, source_text, emit_source=True, parent=None):
+        super().__init__("always", inputs, output, parent)
+        self.source_text = source_text
+        self.emit_source = emit_source  # one block with several outputs is written back once
+
+    def to_verilog(self):
+        return self.source_text if self.emit_source else ""
 
 # Represents an instantiation of a submodule within a parent module.
 # connections maps port names to parent signals (e.g., .clk(system_clock)).
@@ -171,10 +186,21 @@ class VerilogModule(Component):
         submodules = self.get_submodules()
         instances = self.get_instances()
         
-        ports_str = [p.to_verilog() for p in ports]
+        # Outputs assigned inside an always block must be declared `reg`
+        reg_outputs = {e.output for e in elements if isinstance(e, AlwaysBlock)}
+        ports_str = [
+            p.to_verilog().replace(p.direction, f"{p.direction} reg", 1)
+            if p.direction == "output" and p.name in reg_outputs else p.to_verilog()
+            for p in ports
+        ]
         ports_decl = ",\n    ".join(ports_str)
         
         code = f"module {self.name} (\n    {ports_decl}\n);\n"
+
+        # Internal wires (e.g. between instances) must be declared, or the code
+        # no longer compiles once it's regenerated from the diagram
+        if self.declared_wires:
+            code += "\n" + "\n".join(f"    wire {w};" for w in self.declared_wires) + "\n"
         
         body_elements = [el.to_verilog() for el in elements if el.to_verilog()]
         if body_elements:
@@ -238,17 +264,86 @@ class ElementFactory:
         return Element("assign", [expr], target)
 
 def parse_ports(ports_text, module_obj):
-    lines = ports_text.split('\n')
-    for line in lines:
-        line = line.strip().rstrip(',').rstrip(')')
-        if not line: continue
-        pattern = r'^\s*(?P<direction>input|output)\s+(?P<type>wire|reg)?\s*(?:\[(?P<vector>[^\]]+)\])?\s*(?P<name>\w+)'
-        match = re.match(pattern, line)
-        if match:
-            data = match.groupdict()
-            module_obj.add(Port(data['name'], data['direction'], data['vector']))
+    # ANSI-style header: ports are comma-separated, and a bare name inherits the
+    # direction/type/width of the declaration before it, e.g.
+    #   input wire clk, reset,  ->  clk and reset are both inputs
+    pattern = r'^(?:(?P<direction>input|output)\s+)?(?:(?:wire|reg)\s+)?(?:\[(?P<vector>[^\]]+)\]\s*)?(?P<name>\w+)$'
+    direction = vector = None
+    for item in ports_text.split(','):
+        item = item.strip()
+        if not item: continue
+        match = re.match(pattern, item)
+        if not match:
+            direction = vector = None  # unsupported declaration (e.g. inout): don't let names inherit across it
+            continue
+        if match['direction']:
+            direction, vector = match['direction'], match['vector']
+        if direction:
+            module_obj.add(Port(match['name'], direction, vector))
+
+VERILOG_KEYWORDS = {
+    "always", "posedge", "negedge", "or", "begin", "end", "if", "else",
+    "case", "casez", "casex", "endcase", "default", "for", "while",
+}
+
+def _always_block_end(text, pos):
+    """Return the index just past the statement that starts at `pos`."""
+    if re.match(r'\s*begin\b', text[pos:]):
+        depth = 0
+        for tok in re.finditer(r'\b(begin|end)\b', text[pos:]):
+            depth += 1 if tok.group(1) == "begin" else -1
+            if depth == 0:
+                return pos + tok.end()
+        return len(text)
+    semi = text.find(';', pos)
+    return len(text) if semi == -1 else semi + 1
+
+def parse_always_blocks(body_text, module_obj):
+    """Add one AlwaysBlock element per reg each always block assigns.
+
+    Returns body_text with the always blocks removed, so the assign/instance
+    regexes in parse_body don't misread statements inside them.
+    """
+    remaining = []
+    last = 0
+    for m in re.finditer(r'\balways\s*@\s*(\*|\([^)]*\))', body_text):
+        if m.start() < last:
+            continue
+        end = _always_block_end(body_text, m.end())
+        block = body_text[m.start():end]
+        remaining.append(body_text[last:m.start()])
+        last = end
+
+        # Drop sized/unsized number literals (32'h0, 4) so their letters aren't read as signals
+        no_literals = re.sub(r"\d*'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ]+|\b\d+\b", " ", block)
+        # Outputs: left-hand side of `<=` / `=` at the start of a statement
+        outputs = []
+        for lhs in re.finditer(r'(?:^|[;)]|\bbegin\b|\belse\b)\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?<?=(?!=)', no_literals):
+            if lhs.group(1) not in outputs:
+                outputs.append(lhs.group(1))
+        # Inputs: every other identifier the block reads, incl. the sensitivity list
+        inputs = []
+        for name in re.findall(r'[A-Za-z_]\w*', no_literals):
+            if name in VERILOG_KEYWORDS or name in inputs:
+                continue
+            inputs.append(name)
+        inputs = [n for n in inputs if n not in outputs or _is_read(no_literals, n)]
+
+        for i, out in enumerate(outputs):
+            module_obj.add(AlwaysBlock(inputs, out, block.strip(), emit_source=(i == 0)))
+            module_obj.add(Wire(out, f"always_{out}"))
+    remaining.append(body_text[last:])
+    return "".join(remaining)
+
+def _is_read(text, name):
+    """True if `name` appears anywhere other than as an assignment target."""
+    total = len(re.findall(rf'\b{name}\b', text))
+    as_target = len(re.findall(rf'\b{name}\s*(?:\[[^\]]*\]\s*)?<?=(?!=)', text))
+    return total > as_target
 
 def parse_body(body_text, module_obj):
+    body_text = parse_always_blocks(body_text, module_obj)
+
     # Find declared wires
     wire_matches = re.finditer(r'\bwire\s+(?:\[[^\]]+\]\s+)?([a-zA-Z_]\w*)\s*;', body_text)
     for match in wire_matches:

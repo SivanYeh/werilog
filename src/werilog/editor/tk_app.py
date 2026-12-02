@@ -4,7 +4,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from werilog.agent.core import VerilogAgent
-from werilog.editor.draw_strategy import JumpWireStrategy, SquareWireStrategy, StraightWireStrategy
+from werilog.editor.draw_strategy import JumpWireStrategy, SquareWireStrategy, StraightWireStrategy, input_pin_offset
 from werilog.editor.extractverilog import VerilogModule, ModuleInstance, Port, Element, Wire, extract_verilog
 from werilog.editor.error_detector import VerilogSyntaxErrorDetector
 
@@ -71,8 +71,9 @@ class CanvasComponent(ABC):
 # Visual representation of a module port on the canvas.
 # Positioned relative to the parent module block.
 class CanvasPort(CanvasComponent):
-    def __init__(self, name, direction, rel_x, rel_y, parent=None):
+    def __init__(self, name, direction, rel_x, rel_y, parent=None, vector=None):
         self.name = name
+        self.vector = vector
         if direction not in ["input", "output"]:
             raise ValueError(f"Port direction must be 'input' or 'output', got '{direction}'")
         self.direction = direction
@@ -99,8 +100,21 @@ class CanvasPort(CanvasComponent):
             color = "#4ec9b0"
         else:
             raise ValueError(f"Unknown port direction: {self.direction}")
-        canvas.create_oval(self.abs_x - r, self.abs_y - r, self.abs_x + r, self.abs_y + r, 
+        canvas.create_oval(self.abs_x - r, self.abs_y - r, self.abs_x + r, self.abs_y + r,
                            fill=color, outline="white", tags=(f"port_{module_name}_{self.name}", f"port_{self.name}"))
+        # Label inside the block: inputs on the left edge, outputs on the right edge
+        label = f"{self.name}[{self.vector}]" if self.vector else self.name
+        # Top-level module: wires leave the port *into* the block, so put the label
+        # above the dot. Instance (nested block): wires arrive from outside, so the
+        # label can sit level with the dot.
+        is_instance_port = self.parent is not None and self.parent.parent is not None
+        label_y = self.abs_y if is_instance_port else self.abs_y - r - 4
+        if self.direction == "input":
+            canvas.create_text(self.abs_x + r + 4, label_y, text=label, anchor="w",
+                               fill="#cccccc", font=("Segoe UI", 9), tags=("port_label",))
+        else:
+            canvas.create_text(self.abs_x - r - 4, label_y, text=label, anchor="e",
+                               fill="#cccccc", font=("Segoe UI", 9), tags=("port_label",))
 
 # Visual representation of a logical element/gate (e.g., AND, NOT).
 class CanvasElement(CanvasComponent):
@@ -160,7 +174,7 @@ class CanvasWire(CanvasComponent):
         self.start_pt = start_pt  # (x, y) absolute
         self.end_pt = end_pt      # (x, y) absolute
         # TODO: there must be a better way to handle JumpWireStrategy and other strategies. This is a quick hack to allow testing different strategies without changing the overall structure.
-        self.router = JumpWireStrategy(StraightWireStrategy())
+        self.router = JumpWireStrategy(SquareWireStrategy())  # Manhattan routing, same as the webapp
         self.cached_route = None
 
     def update_position(self, parent_x, parent_y):
@@ -327,8 +341,18 @@ class CanvasModule(CanvasComponent):
         max_ports = max(len(inputs), len(outputs))
         ports_h = max_ports * 45 + 50
         
-        internals_h = sum(100 if type(item).__name__ == "ModuleInstance" else 50 for item in (non_assign_elements + submodules)) + 60
-        internals_w = sum(140 if type(item).__name__ == "ModuleInstance" else 60 for item in (non_assign_elements + submodules)) + 100
+        # Internal items are arranged in columns by signal flow: an item goes one
+        # column to the right of everything that drives it, and items in the same
+        # column are stacked. So a wire never has to pass behind another block.
+        # Sizes: item widths, 60px between columns, 30px between stacked items,
+        # 90px margins for the port labels, and room for the title.
+        label_margin = 90
+        items = non_assign_elements + submodules
+        columns = signal_flow_columns(items)
+        col_widths = [max(item_size(items[i])[0] for i in col) for col in columns]
+        col_heights = [sum(item_size(items[i])[1] for i in col) + 30 * (len(col) - 1) for col in columns]
+        internals_w = sum(col_widths) + 60 * max(0, len(columns) - 1) + 2 * label_margin
+        internals_h = max(col_heights, default=0) + 100
         
         req_height = max(min_h, ports_h) if is_submodule else max(min_h, ports_h, internals_h)
         req_width = self.width if is_submodule else max(self.width, internals_w)
@@ -347,31 +371,37 @@ class CanvasModule(CanvasComponent):
         num_inputs = len(inputs)
         for i, p in enumerate(inputs):
             rel_x = -self.width / 2
-            if num_inputs == 1:
-                rel_y = 0
-            else:
-                rel_y = -self.height / 3 + i * (2 * self.height / 3) / (num_inputs - 1)
-            port = CanvasPort(p.name, p.direction, rel_x, rel_y)
+            rel_y = port_offset(i, num_inputs, self.height)
+            port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
-            
+
         # 5. Position output ports vertically on right edge
         num_outputs = len(outputs)
         for j, p in enumerate(outputs):
             rel_x = self.width / 2
-            if num_outputs == 1:
-                rel_y = 0
-            else:
-                rel_y = -self.height / 3 + j * (2 * self.height / 3) / (num_outputs - 1)
-            port = CanvasPort(p.name, p.direction, rel_x, rel_y)
+            rel_y = port_offset(j, num_outputs, self.height)
+            port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
 
-        # Distribute internal components horizontally in the center
-        for idx, item in enumerate(non_assign_elements + submodules):
-            if total_internals == 1:
-                rel_x = 0
-            else:
-                rel_x = -self.width / 3 + idx * (2 * self.width / 3) / (total_internals - 1)
-            rel_y = 0
+        # Column centers spread across the block, clear of the port labels;
+        # items within a column stacked around the vertical center (shifted a
+        # little below the title)
+        positions = {}
+        if len(columns) <= 1:
+            col_x = [0] * len(columns)
+        else:
+            left = -self.width / 2 + label_margin + col_widths[0] / 2
+            right = self.width / 2 - label_margin - col_widths[-1] / 2
+            col_x = [left + c * (right - left) / (len(columns) - 1) for c in range(len(columns))]
+        for c, col in enumerate(columns):
+            y = (10 if submodules else 0) - col_heights[c] / 2  # tall instance blocks: keep clear of the title
+            for i in col:
+                h = item_size(items[i])[1]
+                positions[i] = (col_x[c], y + h / 2)
+                y += h + 30
+
+        for idx, item in enumerate(items):
+            rel_x, rel_y = positions[idx]
                 
             if isinstance(item, Element):
                 canvas_el = CanvasElement(item.op_type, rel_x, rel_y, item.inputs, item.output)
@@ -513,10 +543,10 @@ class CanvasModule(CanvasComponent):
         # 5. Route wires to elements
         for el in non_assign_elements:
             canvas_el = elements_map[el.output]
-            for in_sig in el.inputs:
+            for idx, in_sig in enumerate(el.inputs):
                 start_pt = resolve_source_coord(in_sig)
                 if start_pt:
-                    end_pt = (canvas_el.abs_x - 30, canvas_el.abs_y)
+                    end_pt = (canvas_el.abs_x - 30, canvas_el.abs_y + input_pin_offset(idx, len(el.inputs)))
                     is_declared = in_sig in getattr(self.logical_mod, "declared_wires", [])
                     label_name = in_sig if is_declared else None
                     self.components.append(CanvasWire(start_pt, end_pt, self.x, self.y, name=label_name))
@@ -595,25 +625,80 @@ class CanvasModule(CanvasComponent):
                 c.cached_route = res
                 existing_paths.append(res["path"])
                 
-        for c in self.components:
-            if isinstance(c, CanvasPort):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasNet):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasWire):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasElement):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasModule):
-                # Recursively draw inner module
-                c.draw(canvas, self.name)
+        # Draw wires first so elements and ports sit on top (keeps element labels readable)
+        draw_order = [CanvasWire, CanvasNet, CanvasElement, CanvasModule, CanvasPort]
+        for kind in draw_order:
+            for c in self.components:
+                if type(c) is kind:
+                    # CanvasModule draws itself recursively
+                    c.draw(canvas, self.name)
+
+def item_size(item):
+    """(width, height) an internal element or instance takes up in its parent block."""
+    if isinstance(item, Element):
+        return (60, 30)
+    n_in = sum(1 for p in item.ports if p.direction == "input") or len(item.connections)
+    n_out = sum(1 for p in item.ports if p.direction == "output")
+    height = max(get_config_px("submodule", "height", 70), max(n_in, n_out) * 45 + 50)
+    return (get_config_px("submodule", "width", 120), height)
+
+
+def signal_flow_columns(items):
+    """Group internal items into columns, left to right, by signal flow.
+
+    An item's column is one more than the column of any item driving one of its
+    inputs (sources in column 0). Feedback (an item reading its own output) is
+    ignored, and cycles stop growing after len(items) passes.
+    """
+    drivers, reads = {}, []
+    for i, item in enumerate(items):
+        if isinstance(item, Element):
+            drivers[item.output] = i
+            reads.append(list(item.inputs))
+        else:
+            directions = {p.name: p.direction for p in item.ports}
+            ins = []
+            for port, signal in item.connections.items():
+                if directions.get(port) == "output":
+                    drivers[signal] = i
+                else:
+                    ins.append(signal)
+            reads.append(ins)
+    level = [0] * len(items)
+    for _ in range(len(items)):
+        changed = False
+        for i, signals in enumerate(reads):
+            for signal in signals:
+                d = drivers.get(signal)
+                if d is not None and d != i and level[d] + 1 > level[i]:
+                    level[i] = level[d] + 1
+                    changed = True
+        if not changed:
+            break
+    columns = [[] for _ in range(max(level, default=-1) + 1)]
+    for i, lv in enumerate(level):
+        columns[lv].append(i)
+    return [col for col in columns if col]
+
+
+def port_offset(index, count, height):
+    """Vertical offset of a port on a block edge, relative to the block center.
+
+    Ports start below the block's title (drawn 15px from the top) so their
+    labels don't overlap it.
+    """
+    if count <= 1:
+        return 0
+    top = -height / 2 + 45     # below the title
+    bottom = height / 2 - 20   # above the resize handle
+    return top + index * (bottom - top) / (count - 1)
 
 # Main GUI Editor application orchestrating bidirectional text/diagram synchronization.
 class HDLEditorApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Bidirectional HDL & Diagram Editor")
-        self.geometry("1000x600")
+        self.geometry("1200x780")
 
         # --- Load Configuration (Config sync with display.py) ---
         self.bg_color = get_config_val("module", "background_color", "#2d2d30")
@@ -665,6 +750,8 @@ class HDLEditorApp(tk.Tk):
             mv.update_layout(default_mod)
             self.module_views.append(mv)
         
+        self.arrange_module_views()
+
         # Interaction state
         self.drag_data = {"x": 0, "y": 0, "item": None, "module_view": None}
         self.wiring = False
@@ -696,7 +783,7 @@ class HDLEditorApp(tk.Tk):
 
         # Left Panel: Diagram Canvas with Scrollbar
         self.canvas_frame = tk.Frame(self.paned_window, bg="#1e1e1e")
-        self.paned_window.add(self.canvas_frame)
+        self.paned_window.add(self.canvas_frame, width=720)  # diagram pane: fits the init.v example
         
         self.canvas = tk.Canvas(self.canvas_frame, bg="#1e1e1e", width=500)
         
@@ -729,11 +816,46 @@ class HDLEditorApp(tk.Tk):
         self.text_editor.bind("<Escape>", self.on_escape)
         self.text_editor.bind("<Button-1>", self.on_click_editor)
 
+        # Undo/redo over snapshots of the editor text. Covers both typing and
+        # diagram edits (dragging a wire rewrites the text). Tk's built-in Text
+        # undo isn't used because it would also record the AI ghost suggestions.
+        self.history = []        # oldest → newest text snapshots
+        self.redo_stack = []
+        self.history_timer = None
+        self.restoring_history = False
+        for seq in ("<Control-z>", "<Command-z>"):
+            self._bind_all_safe(seq, self.undo)
+        for seq in ("<Control-y>", "<Control-Shift-z>", "<Command-Shift-z>", "<Control-Z>", "<Command-Z>"):
+            self._bind_all_safe(seq, self.redo)
+
         self.last_hovered_handle = None
         # Initialize
         self.update_hdl_from_state()
         self.on_text_change(None)
         self.draw_diagram()
+        self.record_history()
+
+    def arrange_module_views(self):
+        """Lay out module blocks so they fit the diagram pane without zooming.
+
+        Modules that other modules instantiate (the building blocks) go side by
+        side in a top row; the remaining (top-level) modules go below them.
+        """
+        margin, gap = 30, 40
+        used_as_instance = {inst.module_type for m in self.active_modules for inst in m.get_instances()}
+        top_row = [mv for mv in self.module_views if mv.name in used_as_instance]
+        below = [mv for mv in self.module_views if mv.name not in used_as_instance]
+        x, row_h = margin, 0
+        for mv in top_row:
+            mv.x, mv.y = x + mv.width / 2, margin + mv.height / 2
+            mv.update_positions()
+            x += mv.width + gap
+            row_h = max(row_h, mv.height)
+        y = margin + (row_h + gap if top_row else 0)
+        for mv in below:
+            mv.x, mv.y = margin + mv.width / 2, y + mv.height / 2
+            mv.update_positions()
+            y += mv.height + gap
 
     # --- Drawing Logic (Diagram View) ---
     def draw_diagram(self):
@@ -951,7 +1073,10 @@ class HDLEditorApp(tk.Tk):
                             wire_name = target_port
                         else:
                             wire_name = f"wire_{start_port.replace('.', '_')}"
-                            
+                            # A new net between two instances needs a `wire` declaration
+                            if wire_name not in logical_mod.declared_wires:
+                                logical_mod.declared_wires.append(wire_name)
+
                         if start_is_inst:
                             i_name, p_name = start_port.split(".", 1)
                             for inst in logical_mod.get_instances():
@@ -972,6 +1097,7 @@ class HDLEditorApp(tk.Tk):
                     
                     self.update_hdl_from_state()
                     self.draw_diagram()
+                    self.record_history()  # a diagram edit is one undo step
 
     def import_png(self):
         print("Importing PNG image.")
@@ -1070,6 +1196,57 @@ class HDLEditorApp(tk.Tk):
         if ranges:
             self.text_editor.delete(ranges[0], ranges[1])
 
+    # --- Undo / Redo ---
+    def _bind_all_safe(self, sequence, handler):
+        try:
+            self.bind_all(sequence, handler)
+        except tk.TclError:
+            pass  # e.g. <Command-z> only exists on macOS
+
+    def record_history(self):
+        """Save the current editor text as an undo step (if it changed)."""
+        if self.history_timer:
+            self.after_cancel(self.history_timer)
+            self.history_timer = None
+        if self.restoring_history or self.suggestion_active:
+            return
+        text = self.text_editor.get("1.0", "end-1c")
+        if not self.history or self.history[-1] != text:
+            self.history.append(text)
+            del self.history[:-200]
+            self.redo_stack.clear()
+
+    def schedule_history(self):
+        """Group fast typing into one undo step: record after a short pause."""
+        if self.history_timer:
+            self.after_cancel(self.history_timer)
+        self.history_timer = self.after(600, self.record_history)
+
+    def undo(self, event=None):
+        if self.suggestion_active:
+            self.reject_suggestion()
+        self.record_history()  # keep any text typed since the last snapshot
+        if len(self.history) >= 2:
+            self.redo_stack.append(self.history.pop())
+            self._restore_text(self.history[-1])
+        return "break"
+
+    def redo(self, event=None):
+        if self.redo_stack:
+            text = self.redo_stack.pop()
+            self.history.append(text)
+            self._restore_text(text)
+        return "break"
+
+    def _restore_text(self, text):
+        self.restoring_history = True
+        try:
+            self.text_editor.delete("1.0", tk.END)
+            self.text_editor.insert("1.0", text)
+            self.on_text_change(None)
+        finally:
+            self.restoring_history = False
+
     # --- Synchronization Logic ---
     def update_hdl_from_state(self):
         """Generates HDL text based on visual state."""
@@ -1145,6 +1322,7 @@ class HDLEditorApp(tk.Tk):
         else:
             current_y = 120
         
+        new_module_added = False
         for mod in self.active_modules:
             existing_view = next((mv for mv in self.module_views if mv.name == mod.name), None)
             
@@ -1157,13 +1335,17 @@ class HDLEditorApp(tk.Tk):
                                   self.bg_color, self.border_color)
                 mv.app_state = self.app_state
                 mv.update_layout(mod)
+                new_module_added = True
                 mv.y = current_y + mv.height / 2
                 mv.update_positions()
                 new_module_views.append(mv)
                 current_y += mv.height + 50
                 
         self.module_views = new_module_views
+        if new_module_added:
+            self.arrange_module_views()  # a module appeared (e.g. pasted code): lay out cleanly again
         self.draw_diagram()
+        self.schedule_history()
 
 
 
