@@ -21,15 +21,30 @@ class SquareWireStrategy(WireRoutingStrategy):
         x1, y1 = start_point
         x2, y2 = end_point
         
-        # Simple square routing: go right half way, up/down, right the rest of the way
-        mid_x = x1 + (x2 - x1) / 2
-        
-        path = [
-            (x1, y1),
-            (mid_x, y1),
-            (mid_x, y2),
-            (x2, y2)
-        ]
+        if x2 < x1 - 1:
+            # Backward wire (e.g. a feedback loop from an element's output to its
+            # own input): step out right, go around below, and come in from the left
+            # instead of cutting through the element. Below, because a fed-back
+            # signal is usually the element's last (bottom) input pin.
+            gap = 15
+            detour_y = max(y1, y2) + 30
+            path = [
+                (x1, y1),
+                (x1 + gap, y1),
+                (x1 + gap, detour_y),
+                (x2 - gap, detour_y),
+                (x2 - gap, y2),
+                (x2, y2)
+            ]
+        else:
+            # Simple square routing: go right half way, up/down, right the rest of the way
+            mid_x = x1 + (x2 - x1) / 2
+            path = [
+                (x1, y1),
+                (mid_x, y1),
+                (mid_x, y2),
+                (x2, y2)
+            ]
         
         # 1. Remove consecutive duplicates
         new_path = [path[0]]
@@ -129,6 +144,17 @@ class JumpWireStrategy(WireRoutingStrategy):
                 return (x1, y3)
                 
         return None
+
+def input_pin_offset(index, count, height=30):
+    """Vertical offset of an element's input pin, spread evenly down its left edge.
+
+    Keeps different input signals from entering the element at the same point
+    (which would look like they are shorted together).
+    """
+    if count <= 1:
+        return 0
+    spacing = height / (count + 1)
+    return (index - (count - 1) / 2) * spacing
 
 # Context wrapper (Strategy pattern) to easily switch routing strategies at runtime.
 class WireRouter:

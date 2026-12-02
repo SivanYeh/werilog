@@ -43,6 +43,8 @@ Work is tracked as epics on GitHub:
 
 ## How to Run
 
+Optional: install [Icarus Verilog](https://github.com/steveicarus/iverilog) (`brew install icarus-verilog` on macOS) so both editors report real syntax errors (e.g. a missing `end`) with line numbers. Without it, only basic structural checks run.
+
 ### Local Diagram Editor
 The project now includes a local desktop prototype for the Verilog Diagram Editor using Tkinter. 
 

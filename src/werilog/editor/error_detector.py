@@ -1,4 +1,8 @@
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 
 class ValidationError:
     def __init__(self, message: str, line_number: int, severity: str = "error"):
@@ -206,5 +210,35 @@ class VerilogSyntaxErrorDetector:
         for mod_name, start_idx in module_stack:
             line_no = clean_text[:start_idx].count('\n') + 1
             errors.append(UnclosedModuleError(mod_name, line_no))
-            
+
+        # The regex checks above only cover module structure and assigns.
+        # For real syntax errors (missing `end`, bad statements, ...) ask iverilog.
+        errors.extend(iverilog_errors(code_text))
         return errors
+
+
+def iverilog_errors(code_text: str) -> list[ValidationError]:
+    """Compile with `iverilog -t null` and return its errors with line numbers.
+
+    Returns [] when iverilog isn't installed, so the editor still works without it.
+    """
+    tool = shutil.which("iverilog")
+    if not tool:
+        return []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "input.v")
+        with open(path, "w") as fh:
+            fh.write(code_text)
+        try:
+            result = subprocess.run([tool, "-t", "null", "-o", os.devnull, path],
+                                    capture_output=True, text=True, timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            return []
+    errors = []
+    for line in (result.stdout + result.stderr).splitlines():
+        m = re.match(rf'^{re.escape(path)}:(\d+):\s*(.*)$', line)
+        if m:
+            msg = m.group(2)
+            severity = "warning" if msg.lower().startswith("warning") else "error"
+            errors.append(ValidationError(f"iverilog: {msg}", int(m.group(1)), severity))
+    return errors

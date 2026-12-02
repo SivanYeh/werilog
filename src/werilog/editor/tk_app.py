@@ -4,7 +4,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from werilog.agent.core import VerilogAgent
-from werilog.editor.draw_strategy import JumpWireStrategy, SquareWireStrategy, StraightWireStrategy
+from werilog.editor.draw_strategy import JumpWireStrategy, SquareWireStrategy, StraightWireStrategy, input_pin_offset
 from werilog.editor.extractverilog import VerilogModule, ModuleInstance, Port, Element, Wire, extract_verilog
 from werilog.editor.error_detector import VerilogSyntaxErrorDetector
 
@@ -71,8 +71,9 @@ class CanvasComponent(ABC):
 # Visual representation of a module port on the canvas.
 # Positioned relative to the parent module block.
 class CanvasPort(CanvasComponent):
-    def __init__(self, name, direction, rel_x, rel_y, parent=None):
+    def __init__(self, name, direction, rel_x, rel_y, parent=None, vector=None):
         self.name = name
+        self.vector = vector
         if direction not in ["input", "output"]:
             raise ValueError(f"Port direction must be 'input' or 'output', got '{direction}'")
         self.direction = direction
@@ -99,8 +100,16 @@ class CanvasPort(CanvasComponent):
             color = "#4ec9b0"
         else:
             raise ValueError(f"Unknown port direction: {self.direction}")
-        canvas.create_oval(self.abs_x - r, self.abs_y - r, self.abs_x + r, self.abs_y + r, 
+        canvas.create_oval(self.abs_x - r, self.abs_y - r, self.abs_x + r, self.abs_y + r,
                            fill=color, outline="white", tags=(f"port_{module_name}_{self.name}", f"port_{self.name}"))
+        # Label inside the block: inputs on the left edge, outputs on the right edge
+        label = f"{self.name}[{self.vector}]" if self.vector else self.name
+        if self.direction == "input":
+            canvas.create_text(self.abs_x + r + 4, self.abs_y - r - 4, text=label, anchor="w",
+                               fill="#cccccc", font=("Segoe UI", 9), tags=("port_label",))
+        else:
+            canvas.create_text(self.abs_x - r - 4, self.abs_y - r - 4, text=label, anchor="e",
+                               fill="#cccccc", font=("Segoe UI", 9), tags=("port_label",))
 
 # Visual representation of a logical element/gate (e.g., AND, NOT).
 class CanvasElement(CanvasComponent):
@@ -160,7 +169,7 @@ class CanvasWire(CanvasComponent):
         self.start_pt = start_pt  # (x, y) absolute
         self.end_pt = end_pt      # (x, y) absolute
         # TODO: there must be a better way to handle JumpWireStrategy and other strategies. This is a quick hack to allow testing different strategies without changing the overall structure.
-        self.router = JumpWireStrategy(StraightWireStrategy())
+        self.router = JumpWireStrategy(SquareWireStrategy())  # Manhattan routing, same as the webapp
         self.cached_route = None
 
     def update_position(self, parent_x, parent_y):
@@ -351,9 +360,9 @@ class CanvasModule(CanvasComponent):
                 rel_y = 0
             else:
                 rel_y = -self.height / 3 + i * (2 * self.height / 3) / (num_inputs - 1)
-            port = CanvasPort(p.name, p.direction, rel_x, rel_y)
+            port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
-            
+
         # 5. Position output ports vertically on right edge
         num_outputs = len(outputs)
         for j, p in enumerate(outputs):
@@ -362,7 +371,7 @@ class CanvasModule(CanvasComponent):
                 rel_y = 0
             else:
                 rel_y = -self.height / 3 + j * (2 * self.height / 3) / (num_outputs - 1)
-            port = CanvasPort(p.name, p.direction, rel_x, rel_y)
+            port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
 
         # Distribute internal components horizontally in the center
@@ -513,10 +522,10 @@ class CanvasModule(CanvasComponent):
         # 5. Route wires to elements
         for el in non_assign_elements:
             canvas_el = elements_map[el.output]
-            for in_sig in el.inputs:
+            for idx, in_sig in enumerate(el.inputs):
                 start_pt = resolve_source_coord(in_sig)
                 if start_pt:
-                    end_pt = (canvas_el.abs_x - 30, canvas_el.abs_y)
+                    end_pt = (canvas_el.abs_x - 30, canvas_el.abs_y + input_pin_offset(idx, len(el.inputs)))
                     is_declared = in_sig in getattr(self.logical_mod, "declared_wires", [])
                     label_name = in_sig if is_declared else None
                     self.components.append(CanvasWire(start_pt, end_pt, self.x, self.y, name=label_name))
@@ -595,18 +604,13 @@ class CanvasModule(CanvasComponent):
                 c.cached_route = res
                 existing_paths.append(res["path"])
                 
-        for c in self.components:
-            if isinstance(c, CanvasPort):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasNet):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasWire):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasElement):
-                c.draw(canvas, self.name)
-            elif isinstance(c, CanvasModule):
-                # Recursively draw inner module
-                c.draw(canvas, self.name)
+        # Draw wires first so elements and ports sit on top (keeps element labels readable)
+        draw_order = [CanvasWire, CanvasNet, CanvasElement, CanvasModule, CanvasPort]
+        for kind in draw_order:
+            for c in self.components:
+                if type(c) is kind:
+                    # CanvasModule draws itself recursively
+                    c.draw(canvas, self.name)
 
 # Main GUI Editor application orchestrating bidirectional text/diagram synchronization.
 class HDLEditorApp(tk.Tk):

@@ -126,7 +126,7 @@ def parse_verilog(req: ParseRequest):
             py = mod_y + mod_h / 2 if num_inputs == 1 else mod_y + 40 + i * (mod_h - 80) / (num_inputs - 1)
             p_name = clean_sig_name(port["name"])
             port_coords[p_name] = (px, py)
-            rendered_ports.append({"name": p_name, "direction": "input", "x": px, "y": py})
+            rendered_ports.append({"name": p_name, "direction": "input", "vector": port.get("vector"), "x": px, "y": py})
             
         # Output Ports
         for j, port in enumerate(outputs):
@@ -134,7 +134,7 @@ def parse_verilog(req: ParseRequest):
             py = mod_y + mod_h / 2 if num_outputs == 1 else mod_y + 40 + j * (mod_h - 80) / (num_outputs - 1)
             p_name = clean_sig_name(port["name"])
             port_coords[p_name] = (px, py)
-            rendered_ports.append({"name": p_name, "direction": "output", "x": px, "y": py})
+            rendered_ports.append({"name": p_name, "direction": "output", "vector": port.get("vector"), "x": px, "y": py})
             
         # Elements
         el_coords = {}
@@ -254,7 +254,9 @@ def parse_verilog(req: ParseRequest):
                         in_sig = clean_sig_name(el.get("in")[0])
                         return resolve_source_coord(in_sig)
                     else:
-                        return el_coords.get(el_out_name)
+                        # Wires leave an element from its right edge (box is 60 wide), like the Tk editor
+                        ex, ey = el_coords[el_out_name]
+                        return (ex + 30, ey)
                         
             # Check instances input signals as well if they act as passthrough?
             for inst in rendered_instances:
@@ -270,10 +272,12 @@ def parse_verilog(req: ParseRequest):
         for el in non_assign_elements:
             el_out = clean_sig_name(el.get("out"))
             ex, ey = el_coords[el_out]
-            for in_sig in el.get("in", []):
+            el_inputs = el.get("in", [])
+            for idx, in_sig in enumerate(el_inputs):
                 start_pt = resolve_source_coord(in_sig)
                 if start_pt:
-                    res = router.route(start_pt, (ex - 30, ey), drawn_paths)
+                    pin_y = ey + draw_strategy.input_pin_offset(idx, len(el_inputs))
+                    res = router.route(start_pt, (ex - 30, pin_y), drawn_paths)
                     drawn_paths.append(res["path"])
                     routed_wires.append(res)
                     

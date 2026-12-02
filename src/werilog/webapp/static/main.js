@@ -524,7 +524,7 @@ function drawRoutedPath(graphics, path, jumps, offsetX = 0, offsetY = 0) {
     }
 }
 
-function createInteractivePort(x, y, name, direction, modName) {
+function createInteractivePort(x, y, name, direction, modName, vector = null) {
     const container = new PIXI.Container();
     container.x = x;
     container.y = y;
@@ -536,7 +536,8 @@ function createInteractivePort(x, y, name, direction, modName) {
     g.drawCircle(0, 0, 6);
     g.endFill();
     
-    const text = new PIXI.Text(name, {fontFamily: "system-ui", fontSize: 12, fill: 0xcccccc});
+    const label = vector ? `${name}[${vector}]` : name;
+    const text = new PIXI.Text(label, {fontFamily: "system-ui", fontSize: 12, fill: 0xcccccc});
     text.anchor.set(direction === "input" ? 1 : 0, 0.5);
     text.x = direction === "input" ? -12 : 12;
     text.y = 0;
@@ -680,7 +681,7 @@ function renderLayout(layoutData) {
         };
         
         module.ports.forEach(p => {
-            const portMc = createInteractivePort(p.x - module.box.x, p.y - module.box.y, p.name, p.direction, module.name);
+            const portMc = createInteractivePort(p.x - module.box.x, p.y - module.box.y, p.name, p.direction, module.name, p.vector);
             if (p.direction === "output") outPorts.push(portMc);
             modContainer.addChild(portMc);
         });
