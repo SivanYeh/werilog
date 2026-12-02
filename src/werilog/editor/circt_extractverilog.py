@@ -126,7 +126,7 @@ OP_MAP = {
 }
 
 
-def _process_body_op(op, mod_dict: dict) -> None:
+def _process_body_op(op, mod_dict: dict, output_names: list[str]) -> None:
     """Map one CIRCT body op into mod_dict (elements/wires/instances)."""
     op_name = op.operation.name
 
@@ -186,11 +186,11 @@ def _process_body_op(op, mod_dict: dict) -> None:
         })
 
     elif op_name == "hw.output":
-        # hw.output links output-port values to their named results
-        for i, operand in enumerate(op.operation.operands):
+        # hw.output operands drive the output ports, in port order
+        for name, operand in zip(output_names, op.operation.operands):
             mod_dict["wires"].append({
                 "type": "wire",
-                "target": f"__hw_out_{i}",
+                "target": name,
                 "source": _value_name(operand),
             })
 
@@ -211,36 +211,31 @@ def _extract_hw_module(top_op) -> dict:
         "declared_wires": [],
     }
 
-    # Ports live in the module's entry block arguments (inputs) and
-    # resultNames attribute (outputs).
+    # Port names, directions and types live in the `module_type` attribute
+    # (!hw.modty<input a : i1, ..., output y : i1>). Older CIRCT used
+    # argNames/resultNames attributes, which no longer exist on hw.module.
     body_block = top_op.operation.regions[0].blocks[0]
+    module_type = hw.ModuleType(attrs["module_type"].value)
 
-    arg_names_attr = attrs.get("argNames", None)
-    for i, block_arg in enumerate(body_block.arguments):
-        port_name = (
-            _attr_str(arg_names_attr[i]) if arg_names_attr else f"in{i}"
-        )
+    for name, ptype in zip(module_type.input_names, module_type.input_types):
         mod_dict["ports"].append({
             "type": "port",
-            "name": port_name,
+            "name": name,
             "direction": "input",
-            "vector": _vector_from_type(block_arg.type),
+            "vector": _vector_from_type(ptype),
         })
 
-    result_names_attr = attrs.get("resultNames", None)
-    result_types_attr = attrs.get("resultTypes", None)
-    if result_names_attr:
-        for i, rname in enumerate(result_names_attr):
-            rtype = result_types_attr[i] if result_types_attr else None
-            mod_dict["ports"].append({
-                "type": "port",
-                "name": _attr_str(rname),
-                "direction": "output",
-                "vector": _vector_from_type(rtype) if rtype is not None else None,
-            })
+    output_names = list(module_type.output_names)
+    for name, ptype in zip(output_names, module_type.output_types):
+        mod_dict["ports"].append({
+            "type": "port",
+            "name": name,
+            "direction": "output",
+            "vector": _vector_from_type(ptype),
+        })
 
     for op in body_block.operations:
-        _process_body_op(op, mod_dict)
+        _process_body_op(op, mod_dict, output_names)
 
     return mod_dict
 
