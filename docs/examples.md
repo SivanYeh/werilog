@@ -117,3 +117,6 @@ Requirements:
 - An **Apple Silicon Mac**: it runs `mlx-community/Qwen2-VL-7B-Instruct-4bit` locally with MLX.
 - **About 4.5 GB** download on first use (cached by Hugging Face afterwards), and enough free memory to load it.
 - The result depends on the model: check the generated code before you build on it.
+
+> [!NOTE]
+> Not working yet on 8 GB Macs: large images run the GPU out of memory ([#39](https://github.com/werispace/werilog/issues/39)). Until that's fixed, close other apps or use a smaller image.
