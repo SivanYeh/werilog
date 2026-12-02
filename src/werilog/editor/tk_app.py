@@ -337,7 +337,11 @@ class CanvasModule(CanvasComponent):
         ports_h = max_ports * 45 + 50
         
         internals_h = sum(100 if type(item).__name__ == "ModuleInstance" else 50 for item in (non_assign_elements + submodules)) + 60
-        internals_w = sum(140 if type(item).__name__ == "ModuleInstance" else 60 for item in (non_assign_elements + submodules)) + 100
+        # Item widths, a 60px gap between items, and 90px margins for the port labels
+        label_margin = 90
+        item_widths = [get_config_px("submodule", "width", 120) if type(item).__name__ == "ModuleInstance" else 60
+                       for item in (non_assign_elements + submodules)]
+        internals_w = sum(item_widths) + 60 * max(0, len(item_widths) - 1) + 2 * label_margin
         
         req_height = max(min_h, ports_h) if is_submodule else max(min_h, ports_h, internals_h)
         req_width = self.width if is_submodule else max(self.width, internals_w)
@@ -374,12 +378,14 @@ class CanvasModule(CanvasComponent):
             port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
 
-        # Distribute internal components horizontally in the center
+        # Distribute internal components horizontally in the center, keeping
+        # them clear of the module edges so port labels don't overlap them
+        spread = max(0, self.width / 2 - max(item_widths, default=0) / 2 - label_margin)
         for idx, item in enumerate(non_assign_elements + submodules):
             if total_internals == 1:
                 rel_x = 0
             else:
-                rel_x = -self.width / 3 + idx * (2 * self.width / 3) / (total_internals - 1)
+                rel_x = -spread + idx * (2 * spread) / (total_internals - 1)
             rel_y = 0
                 
             if isinstance(item, Element):
@@ -733,11 +739,24 @@ class HDLEditorApp(tk.Tk):
         self.text_editor.bind("<Escape>", self.on_escape)
         self.text_editor.bind("<Button-1>", self.on_click_editor)
 
+        # Undo/redo over snapshots of the editor text. Covers both typing and
+        # diagram edits (dragging a wire rewrites the text). Tk's built-in Text
+        # undo isn't used because it would also record the AI ghost suggestions.
+        self.history = []        # oldest → newest text snapshots
+        self.redo_stack = []
+        self.history_timer = None
+        self.restoring_history = False
+        for seq in ("<Control-z>", "<Command-z>"):
+            self._bind_all_safe(seq, self.undo)
+        for seq in ("<Control-y>", "<Control-Shift-z>", "<Command-Shift-z>", "<Control-Z>", "<Command-Z>"):
+            self._bind_all_safe(seq, self.redo)
+
         self.last_hovered_handle = None
         # Initialize
         self.update_hdl_from_state()
         self.on_text_change(None)
         self.draw_diagram()
+        self.record_history()
 
     # --- Drawing Logic (Diagram View) ---
     def draw_diagram(self):
@@ -976,6 +995,7 @@ class HDLEditorApp(tk.Tk):
                     
                     self.update_hdl_from_state()
                     self.draw_diagram()
+                    self.record_history()  # a diagram edit is one undo step
 
     def import_png(self):
         print("Importing PNG image.")
@@ -1074,6 +1094,57 @@ class HDLEditorApp(tk.Tk):
         if ranges:
             self.text_editor.delete(ranges[0], ranges[1])
 
+    # --- Undo / Redo ---
+    def _bind_all_safe(self, sequence, handler):
+        try:
+            self.bind_all(sequence, handler)
+        except tk.TclError:
+            pass  # e.g. <Command-z> only exists on macOS
+
+    def record_history(self):
+        """Save the current editor text as an undo step (if it changed)."""
+        if self.history_timer:
+            self.after_cancel(self.history_timer)
+            self.history_timer = None
+        if self.restoring_history or self.suggestion_active:
+            return
+        text = self.text_editor.get("1.0", "end-1c")
+        if not self.history or self.history[-1] != text:
+            self.history.append(text)
+            del self.history[:-200]
+            self.redo_stack.clear()
+
+    def schedule_history(self):
+        """Group fast typing into one undo step: record after a short pause."""
+        if self.history_timer:
+            self.after_cancel(self.history_timer)
+        self.history_timer = self.after(600, self.record_history)
+
+    def undo(self, event=None):
+        if self.suggestion_active:
+            self.reject_suggestion()
+        self.record_history()  # keep any text typed since the last snapshot
+        if len(self.history) >= 2:
+            self.redo_stack.append(self.history.pop())
+            self._restore_text(self.history[-1])
+        return "break"
+
+    def redo(self, event=None):
+        if self.redo_stack:
+            text = self.redo_stack.pop()
+            self.history.append(text)
+            self._restore_text(text)
+        return "break"
+
+    def _restore_text(self, text):
+        self.restoring_history = True
+        try:
+            self.text_editor.delete("1.0", tk.END)
+            self.text_editor.insert("1.0", text)
+            self.on_text_change(None)
+        finally:
+            self.restoring_history = False
+
     # --- Synchronization Logic ---
     def update_hdl_from_state(self):
         """Generates HDL text based on visual state."""
@@ -1168,6 +1239,7 @@ class HDLEditorApp(tk.Tk):
                 
         self.module_views = new_module_views
         self.draw_diagram()
+        self.schedule_history()
 
 
 

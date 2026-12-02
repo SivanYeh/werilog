@@ -21,8 +21,17 @@ module program_counter (
     end
 endmodule
 ```
-Werilog will generate the diagram for the module:
-![alt text](./img/in_progress.png)
+Werilog generates the diagram for the module (Tk editor shown):
+
+![program_counter diagram: clk and reset feed an always block that drives pc[31:0], with pc fed back into the block](./img/examples/program_counter.png)
+
+The `always` block is drawn as one box, and the loop under it is `pc` fed back into the block (`pc + 4`).
+
+### More examples
+Step-by-step walk-throughs are in [docs/examples.md](docs/examples.md):
+- [Two modules wired together](docs/examples.md#2-two-modules-wired-together) (`dataset/example-verilog/connect/c01.v`): instances, nested blocks, and a wire between them.
+- [Edit in the diagram, get code](docs/examples.md#3-edit-in-the-diagram-get-code): drag between ports to write an `assign`, with Ctrl/Cmd+Z to undo.
+- [Import a hand-drawn diagram (PNG)](docs/examples.md#4-import-a-hand-drawn-diagram-png): turn a photo of a sketch into Verilog with a local vision model (Apple Silicon).
 
 ## Status
 
