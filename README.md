@@ -1,8 +1,11 @@
 # Werilog
 Currently my AICG final project, hoping it becomes a powerful open-source tool with team work :)
 
+> [!WARNING]
+> Werilog is early and changes often. A change can remove or replace a feature, a data format or a setup step. Some features below are planned and not built yet (see [Status](#status)). If you depend on Werilog, note the commit you use. Before you update, read the PRs that have `!` after the type in the title, for example `feat!:`. These are breaking changes.
+
 ## Description
-Werilog(Web Verilog) is a browser-based environment for Hardware Description Languages (HDL) designed to lower the barrier to hardware design. By integrating Icarus Verilog into a web interface, we’re removing the "local environment tax" for students and devs.
+Werilog(Web Verilog) is a browser-based environment for Hardware Description Languages (HDL) designed to lower the barrier to hardware design. The goal is to bring Icarus Verilog into a web interface and remove the "local environment tax" for students and devs.
 
 In a traditional setup, writing a core component like a RISC-V Program Counter requires a complex toolchain. In Werilog, you can define it instantly.
 
@@ -21,11 +24,22 @@ endmodule
 Werilog will generate the diagram for the module:
 ![alt text](./img/in_progress.png)
 
-Key Features:
-- Diagram View: Live visualization of HDL code into interactive logic schematics.
-- Assembly View: A dedicated RISC-V inspector to bridge the gap between RTL and software.
-- Zero-Setup Simulation: Run iverilog directly in the browser via WebAssembly.
-- AI Agent: Import AI Agent so XPU(eg CPU, GPU, NPU, TPU) design can be semiautomative. (Added on 3/13/2026 after discussion with Prof. Ouhyoung and Prof. Cheng)
+## Status
+
+| Feature | Status |
+|---|---|
+| **Diagram View**: live visualization of HDL code into interactive logic schematics | Working for simple flat modules (regex parser). A CIRCT-based parser is experimental ([#23](https://github.com/werispace/werilog/pull/23)). |
+| **AI Agent**: makes XPU (e.g. CPU, GPU, NPU, TPU) design semi-automatic. Added on 3/13/2026 after discussion with Prof. Ouhyoung and Prof. Cheng | Working: diagram analysis in the Tk editor (needs a Gemini API key). |
+| **Simulation**: run iverilog on your code, first on the server, later in the browser via WebAssembly | Planned |
+| **Assembly View**: a dedicated RISC-V inspector to bridge the gap between RTL and software | Planned |
+
+## Roadmap
+Work is tracked as epics on GitHub:
+- [#25](https://github.com/werispace/werilog/issues/25) Netlist IR as the contract between parser and UI
+- [#26](https://github.com/werispace/werilog/issues/26) Component registry and data-driven renderer
+- [#27](https://github.com/werispace/werilog/issues/27) Shared layout engine
+- [#28](https://github.com/werispace/werilog/issues/28) Simulation and understanding the compiler
+- [#29](https://github.com/werispace/werilog/issues/29) Specs in the repo and traceability
 
 ## How to Run
 
