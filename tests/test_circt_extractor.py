@@ -104,3 +104,27 @@ def test_port_names_and_directions_match(fixture):
         assert regex_ports == circt_ports, (
             f"Port mismatch for '{name}':\n  regex={regex_ports}\n  circt={circt_ports}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Regression: port names and output ports (#30)
+# ---------------------------------------------------------------------------
+
+AND2 = """\
+module and2(input a, input b, output y);
+  assign y = a & b;
+endmodule
+"""
+
+
+def test_and2_ports_keep_names_and_include_outputs():
+    """Ports must keep their source names (not in0/in1) and include outputs."""
+    (mod,) = extract_verilog_circt(AND2)
+    ports = [(p["name"], p["direction"]) for p in mod["ports"]]
+    assert ports == [("a", "input"), ("b", "input"), ("y", "output")]
+
+
+def test_and2_output_port_is_driven():
+    """The hw.output wire must target the output port by name."""
+    (mod,) = extract_verilog_circt(AND2)
+    assert any(w["target"] == "y" for w in mod["wires"]), mod["wires"]
