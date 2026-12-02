@@ -28,7 +28,7 @@ Werilog will generate the diagram for the module:
 
 | Feature | Status |
 |---|---|
-| **Diagram View**: live visualization of HDL code into interactive logic schematics | Working for simple flat modules (regex parser). A CIRCT-based parser is experimental ([#23](https://github.com/werispace/werilog/pull/23)). |
+| **Diagram View**: live visualization of HDL code into interactive logic schematics | Working for simple flat modules (regex parser), in both the Tk editor and the web app. Each `always` block is drawn as one box; breaking it down into registers, adders and muxes is part of [#25](https://github.com/werispace/werilog/issues/25). A CIRCT-based parser is experimental ([#23](https://github.com/werispace/werilog/pull/23)). |
 | **AI Agent**: makes XPU (e.g. CPU, GPU, NPU, TPU) design semi-automatic. Added on 3/13/2026 after discussion with Prof. Ouhyoung and Prof. Cheng | Working: diagram analysis in the Tk editor (needs a Gemini API key). |
 | **Simulation**: run iverilog on your code, first on the server, later in the browser via WebAssembly | Planned |
 | **Assembly View**: a dedicated RISC-V inspector to bridge the gap between RTL and software | Planned |
