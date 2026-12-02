@@ -341,12 +341,18 @@ class CanvasModule(CanvasComponent):
         max_ports = max(len(inputs), len(outputs))
         ports_h = max_ports * 45 + 50
         
-        internals_h = sum(100 if type(item).__name__ == "ModuleInstance" else 50 for item in (non_assign_elements + submodules)) + 60
-        # Item widths, a 60px gap between items, and 90px margins for the port labels
+        # Internal items are arranged in columns by signal flow: an item goes one
+        # column to the right of everything that drives it, and items in the same
+        # column are stacked. So a wire never has to pass behind another block.
+        # Sizes: item widths, 60px between columns, 30px between stacked items,
+        # 90px margins for the port labels, and room for the title.
         label_margin = 90
-        item_widths = [get_config_px("submodule", "width", 120) if type(item).__name__ == "ModuleInstance" else 60
-                       for item in (non_assign_elements + submodules)]
-        internals_w = sum(item_widths) + 60 * max(0, len(item_widths) - 1) + 2 * label_margin
+        items = non_assign_elements + submodules
+        columns = signal_flow_columns(items)
+        col_widths = [max(item_size(items[i])[0] for i in col) for col in columns]
+        col_heights = [sum(item_size(items[i])[1] for i in col) + 30 * (len(col) - 1) for col in columns]
+        internals_w = sum(col_widths) + 60 * max(0, len(columns) - 1) + 2 * label_margin
+        internals_h = max(col_heights, default=0) + 100
         
         req_height = max(min_h, ports_h) if is_submodule else max(min_h, ports_h, internals_h)
         req_width = self.width if is_submodule else max(self.width, internals_w)
@@ -377,15 +383,25 @@ class CanvasModule(CanvasComponent):
             port = CanvasPort(p.name, p.direction, rel_x, rel_y, vector=p.vector)
             self.add_port(port)
 
-        # Distribute internal components horizontally in the center, keeping
-        # them clear of the module edges so port labels don't overlap them
-        spread = max(0, self.width / 2 - max(item_widths, default=0) / 2 - label_margin)
-        for idx, item in enumerate(non_assign_elements + submodules):
-            if total_internals == 1:
-                rel_x = 0
-            else:
-                rel_x = -spread + idx * (2 * spread) / (total_internals - 1)
-            rel_y = 0
+        # Column centers spread across the block, clear of the port labels;
+        # items within a column stacked around the vertical center (shifted a
+        # little below the title)
+        positions = {}
+        if len(columns) <= 1:
+            col_x = [0] * len(columns)
+        else:
+            left = -self.width / 2 + label_margin + col_widths[0] / 2
+            right = self.width / 2 - label_margin - col_widths[-1] / 2
+            col_x = [left + c * (right - left) / (len(columns) - 1) for c in range(len(columns))]
+        for c, col in enumerate(columns):
+            y = (10 if submodules else 0) - col_heights[c] / 2  # tall instance blocks: keep clear of the title
+            for i in col:
+                h = item_size(items[i])[1]
+                positions[i] = (col_x[c], y + h / 2)
+                y += h + 30
+
+        for idx, item in enumerate(items):
+            rel_x, rel_y = positions[idx]
                 
             if isinstance(item, Element):
                 canvas_el = CanvasElement(item.op_type, rel_x, rel_y, item.inputs, item.output)
@@ -617,6 +633,54 @@ class CanvasModule(CanvasComponent):
                     # CanvasModule draws itself recursively
                     c.draw(canvas, self.name)
 
+def item_size(item):
+    """(width, height) an internal element or instance takes up in its parent block."""
+    if isinstance(item, Element):
+        return (60, 30)
+    n_in = sum(1 for p in item.ports if p.direction == "input") or len(item.connections)
+    n_out = sum(1 for p in item.ports if p.direction == "output")
+    height = max(get_config_px("submodule", "height", 70), max(n_in, n_out) * 45 + 50)
+    return (get_config_px("submodule", "width", 120), height)
+
+
+def signal_flow_columns(items):
+    """Group internal items into columns, left to right, by signal flow.
+
+    An item's column is one more than the column of any item driving one of its
+    inputs (sources in column 0). Feedback (an item reading its own output) is
+    ignored, and cycles stop growing after len(items) passes.
+    """
+    drivers, reads = {}, []
+    for i, item in enumerate(items):
+        if isinstance(item, Element):
+            drivers[item.output] = i
+            reads.append(list(item.inputs))
+        else:
+            directions = {p.name: p.direction for p in item.ports}
+            ins = []
+            for port, signal in item.connections.items():
+                if directions.get(port) == "output":
+                    drivers[signal] = i
+                else:
+                    ins.append(signal)
+            reads.append(ins)
+    level = [0] * len(items)
+    for _ in range(len(items)):
+        changed = False
+        for i, signals in enumerate(reads):
+            for signal in signals:
+                d = drivers.get(signal)
+                if d is not None and d != i and level[d] + 1 > level[i]:
+                    level[i] = level[d] + 1
+                    changed = True
+        if not changed:
+            break
+    columns = [[] for _ in range(max(level, default=-1) + 1)]
+    for i, lv in enumerate(level):
+        columns[lv].append(i)
+    return [col for col in columns if col]
+
+
 def port_offset(index, count, height):
     """Vertical offset of a port on a block edge, relative to the block center.
 
@@ -634,7 +698,7 @@ class HDLEditorApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Bidirectional HDL & Diagram Editor")
-        self.geometry("1000x600")
+        self.geometry("1200x780")
 
         # --- Load Configuration (Config sync with display.py) ---
         self.bg_color = get_config_val("module", "background_color", "#2d2d30")
@@ -686,6 +750,8 @@ class HDLEditorApp(tk.Tk):
             mv.update_layout(default_mod)
             self.module_views.append(mv)
         
+        self.arrange_module_views()
+
         # Interaction state
         self.drag_data = {"x": 0, "y": 0, "item": None, "module_view": None}
         self.wiring = False
@@ -717,7 +783,7 @@ class HDLEditorApp(tk.Tk):
 
         # Left Panel: Diagram Canvas with Scrollbar
         self.canvas_frame = tk.Frame(self.paned_window, bg="#1e1e1e")
-        self.paned_window.add(self.canvas_frame)
+        self.paned_window.add(self.canvas_frame, width=720)  # diagram pane: fits the init.v example
         
         self.canvas = tk.Canvas(self.canvas_frame, bg="#1e1e1e", width=500)
         
@@ -768,6 +834,28 @@ class HDLEditorApp(tk.Tk):
         self.on_text_change(None)
         self.draw_diagram()
         self.record_history()
+
+    def arrange_module_views(self):
+        """Lay out module blocks so they fit the diagram pane without zooming.
+
+        Modules that other modules instantiate (the building blocks) go side by
+        side in a top row; the remaining (top-level) modules go below them.
+        """
+        margin, gap = 30, 40
+        used_as_instance = {inst.module_type for m in self.active_modules for inst in m.get_instances()}
+        top_row = [mv for mv in self.module_views if mv.name in used_as_instance]
+        below = [mv for mv in self.module_views if mv.name not in used_as_instance]
+        x, row_h = margin, 0
+        for mv in top_row:
+            mv.x, mv.y = x + mv.width / 2, margin + mv.height / 2
+            mv.update_positions()
+            x += mv.width + gap
+            row_h = max(row_h, mv.height)
+        y = margin + (row_h + gap if top_row else 0)
+        for mv in below:
+            mv.x, mv.y = margin + mv.width / 2, y + mv.height / 2
+            mv.update_positions()
+            y += mv.height + gap
 
     # --- Drawing Logic (Diagram View) ---
     def draw_diagram(self):
@@ -1234,6 +1322,7 @@ class HDLEditorApp(tk.Tk):
         else:
             current_y = 120
         
+        new_module_added = False
         for mod in self.active_modules:
             existing_view = next((mv for mv in self.module_views if mv.name == mod.name), None)
             
@@ -1246,12 +1335,15 @@ class HDLEditorApp(tk.Tk):
                                   self.bg_color, self.border_color)
                 mv.app_state = self.app_state
                 mv.update_layout(mod)
+                new_module_added = True
                 mv.y = current_y + mv.height / 2
                 mv.update_positions()
                 new_module_views.append(mv)
                 current_y += mv.height + 50
                 
         self.module_views = new_module_views
+        if new_module_added:
+            self.arrange_module_views()  # a module appeared (e.g. pasted code): lay out cleanly again
         self.draw_diagram()
         self.schedule_history()
 
