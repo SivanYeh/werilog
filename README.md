@@ -75,6 +75,9 @@ uv run python main.py webapp
 Then navigate to `http://127.0.0.1:8000` in your browser.
 For more detailed information on its architecture and tests, see the webapp's [README](src/werilog/webapp/README.md).
 
+## Contributing
+Werilog is a personal, learning-first project, so the way it's built matters as much as what it does. Contributions are welcome: open an issue first (or pick one from the [Roadmap](#roadmap)) so we can agree on the idea, then send a small PR that does one thing and explains *why*. Small steps are easier to review and easier to learn from. PR titles use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`); add `!` for breaking changes (e.g. `feat!:`). Questions and "how does this work?" issues are just as welcome as code.
+
 References:
 - for verilog:
 https://github.com/steveicarus/iverilog
