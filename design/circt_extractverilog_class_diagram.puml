@@ -1,0 +1,96 @@
+@startuml
+skinparam handwritten false
+skinparam monochrome false
+skinparam packageStyle rectangle
+skinparam shadowing false
+
+package "werilog.editor.circt_extractverilog" {
+    class ModuleExtractionSchema << (D,orchid) Dictionary >> {
+        + type: "module"
+        + name: str
+        + ports: list[PortSchema]
+        + elements: list[ElementSchema]
+        + wires: list[WireSchema]
+        + submodules: list[dict]
+        + instances: list[InstanceSchema]
+        + declared_wires: list[dict]
+    }
+    
+    class PortSchema << (D,orchid) Dictionary >> {
+        + type: "port"
+        + name: str
+        + direction: str {"input" | "output"}
+        + vector: str | None
+    }
+    
+    class ElementSchema << (D,orchid) Dictionary >> {
+        + type: "element"
+        + op: str
+        + in: list[str]
+        + out: str
+        + svg: str [optional]
+    }
+    
+    class InstanceSchema << (D,orchid) Dictionary >> {
+        + type: "instance"
+        + module_type: str
+        + name: str
+        + connections: dict
+        + ports: list
+    }
+    
+    class WireSchema << (D,orchid) Dictionary >> {
+        + type: "wire"
+        + target: str
+        + source: str
+    }
+
+    ModuleExtractionSchema "1" *-- "*" PortSchema : contains >
+    ModuleExtractionSchema "1" *-- "*" ElementSchema : contains >
+    ModuleExtractionSchema "1" *-- "*" InstanceSchema : contains >
+    ModuleExtractionSchema "1" *-- "*" WireSchema : contains >
+
+    class circt_extractverilog << (M,lightblue) Module >> {
+        - _CIRCT_PYTHON: bool
+        - _REPO_ROOT: Path
+        - _CIRCT_BUILD_BIN: Path
+        - _BUILD_HINT: str
+        - OP_MAP: dict
+        
+        - _find_tool(name: str): str | None
+        - _verilog_to_mlir_text(verilog_path: str): str
+        - _attr_str(attr: Any): str
+        - _vector_from_type(mlir_type: Any): str | None
+        - _value_name(value: Any): str
+        - _process_body_op(op: Any, mod_dict: dict): None
+        - _extract_hw_module(top_op: Any): dict
+        - _extract_from_mlir_module(mlir_module: Any): list[dict]
+        + extract_verilog_circt(verilog_text: str): list[dict]
+    }
+}
+
+package "External Modules" {
+    class subprocess
+    class shutil
+    class tempfile
+    package "circt" {
+        class register_dialects
+        package "ir" {
+            class Context
+            class Module
+            class IntegerType
+        }
+    }
+}
+
+circt_extractverilog ..> subprocess : uses >
+circt_extractverilog ..> shutil : uses >
+circt_extractverilog ..> tempfile : uses >
+circt_extractverilog ..> Context : uses >
+circt_extractverilog ..> Module : uses >
+circt_extractverilog ..> IntegerType : uses >
+circt_extractverilog ..> register_dialects : uses >
+
+circt_extractverilog -down-> ModuleExtractionSchema : creates >
+
+@enduml
