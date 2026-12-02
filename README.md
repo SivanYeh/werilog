@@ -1,6 +1,4 @@
 # Werilog
-Currently my AICG final project, hoping it becomes a powerful open-source tool with team work :)
-
 > [!WARNING]
 > Werilog is early and changes often. A change can remove or replace a feature, a data format or a setup step. Some features below are planned and not built yet (see [Status](#status)). If you depend on Werilog, note the commit you use. Before you update, read the PRs that have `!` after the type in the title, for example `feat!:`. These are breaking changes.
 
